@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MPK Studio</title>
+<style>
+:root{--bg:#15181e;--panel:#222732;--line:#39414f;--ink:#eef1f6;--mute:#8f9bae;--hot:#ffb020;--rec:#ff4d5e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif;padding:12px}
+main{max-width:720px;margin:auto}header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:22px;font-stretch:condensed;margin:0}#status{color:var(--mute);margin:8px 0;font-size:12px}
+#scope{width:100%;height:80px;background:#0c1410;border:3px solid var(--line);border-radius:8px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;padding:10px;background:var(--panel);border-radius:10px;align-items:end}
+label{display:grid;gap:4px;color:var(--mute);font-size:12px;flex:1;min-width:120px}
+button,select,input{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:9px;font:inherit;min-width:0}
+input[type=range]{accent-color:var(--hot);padding:0;border:0}
+.bar button{flex:1}button[aria-pressed=true],#start{background:var(--hot);color:#111}#rec[aria-pressed=true]{background:var(--rec)}
+#pads{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.pad{aspect-ratio:1;background:linear-gradient(#323a48,#252b36);border-bottom:4px solid #0b0d11;overflow:hidden;touch-action:none;user-select:none;font-size:12px}
+.pad.sel{border-color:var(--hot)}.pad.on{background:var(--hot);color:#111;transform:translateY(2px)}
+#pos{height:4px;background:var(--hot);width:0}small{color:var(--mute)}
+</style>
+<main>
+<header><h1>MPK Studio</h1><button id="start">Start audio and MIDI</button></header>
+<div id="status">Tap “Start audio and MIDI” first.</div><canvas id="scope" width="700" height="80"></canvas>
+<div class="bar">
+<label>Keys play <select id="mode"><optgroup label="Sampled"><option value="sf:acoustic_grand_piano">Acoustic grand piano</option><option value="sf:electric_piano_1">Electric piano</option><option value="sf:vibraphone">Vibraphone</option><option value="sf:marimba">Marimba</option><option value="sf:drawbar_organ">Drawbar organ</option><option value="sf:acoustic_guitar_nylon">Acoustic guitar nylon</option><option value="sf:acoustic_guitar_steel">Acoustic guitar steel</option><option value="sf:electric_guitar_clean">Electric guitar clean</option><option value="sf:distortion_guitar">Distortion guitar</option><option value="sf:electric_bass_finger">Electric bass finger</option><option value="sf:violin">Violin</option><option value="sf:cello">Cello</option><option value="sf:string_ensemble_1">String ensemble</option><option value="sf:choir_aahs">Choir aahs</option><option value="sf:trumpet">Trumpet</option><option value="sf:tenor_sax">Tenor sax</option><option value="sf:flute">Flute</option><option value="sf:steel_drums">Steel drums</option><option value="sf:kalimba">Kalimba</option><option value="sf:synth_brass_1">Synth brass</option></optgroup><optgroup label="Synth"><option value="keys">Electric piano</option><option value="bass">Synth bass</option><option value="pad">String pad</option><option value="lead">Saw lead</option><option value="organ">Organ</option><option value="bell">Bells</option><option value="pluck">Pluck</option><option value="chip">Chiptune</option><option value="sub">Sub bass</option></optgroup></select></label>
+<label>Drum kit <select id="kit"><option value="1,1">Studio</option><option value=".7,2">Deep 808</option><option value="1.4,.6">Tight electro</option><option value=".85,.8">Lo-fi</option><option value="2,.5">Toy</option></select></label>
+<label>Octave <select id="oct"><option value="-12">-1</option><option value="0" selected>0</option><option value="12">+1</option></select></label>
+<label>Volume <input id="vol" type="range" min="0" max="1" step=".01" value=".8"></label>
+<label>Reverb <input id="wet" type="range" min="0" max="1" step=".01" value=".15"></label></div>
+<div class="bar"><label>BPM <input id="bpm" type="number" value="90" min="40" max="220"></label>
+<button id="play" aria-pressed="false">Play loop</button><button id="rec" aria-pressed="false">Record notes</button>
+<button id="click" aria-pressed="true">Metronome</button><button id="clear">Clear loop</button><button id="bounce" aria-pressed="false">Record audio file</button></div>
+<div id="pos"></div>
+<div class="bar"><label>Load WAV/MP3 from the selected pad onward <input id="files" type="file" accept="audio/*" multiple></label></div>
+<div id="pads"></div>
+<p><small>To rematch a hardware pad, click a screen pad, press “Assign”, then hit the pad. <button id="learn" aria-pressed="false">Assign</button><br>Keyboard: 1234 / qwer / asdf / zxcv.</small></p>
+<small>Sampled instruments: FluidR3 GM soundfont (CC BY 3.0), packaged by gleitz. They need internet.</small>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const names=['Kick','Snare','Closed hat','Open hat','Clap','Rim','Low tom','Mid tom','High tom','Crash','Ride','Cowbell','Shaker','Sub 808','Snap','Zap'];
+let ac,master,wet,noise,dest,sel=0,map={},samples=[],held={},events=[],playing=false,t0=0,next=0,recorder;
+const pads=names.map((n,i)=>{const b=document.createElement('button');b.className='pad';b.textContent=n;return b});
+[12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3].forEach(i=>$('pads').append(pads[i]));
+function init(){
+ if(ac)return ac.resume();
+ ac=new AudioContext({latencyHint:'interactive'});
+ const comp=ac.createDynamicsCompressor();master=ac.createGain();master.gain.value=$('vol').value;
+ const verb=ac.createConvolver(),ir=ac.createBuffer(2,ac.sampleRate*2,ac.sampleRate);
+ for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length)**3}
+ verb.buffer=ir;wet=ac.createGain();wet.gain.value=$('wet').value;
+ master.connect(comp);master.connect(verb).connect(wet).connect(comp);comp.connect(ac.destination);
+ dest=ac.createMediaStreamDestination();comp.connect(dest);
+ const an=ac.createAnalyser(),data=new Uint8Array(1024),c=$('scope').getContext('2d');comp.connect(an);
+ (function draw(){an.getByteTimeDomainData(data);c.clearRect(0,0,700,80);c.strokeStyle='#5dffa0';c.lineWidth=2;c.beginPath();data.forEach((y,i)=>c.lineTo(i*700/1024,y*80/256));c.stroke();requestAnimationFrame(draw)})();
+ noise=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);noise.getChannelData(0).forEach((_,i,d)=>d[i]=Math.random()*2-1);
+}
+function env(t,v,dur,to=master){const g=ac.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);g.connect(to);return g}
+const kit=()=>$('kit').value.split(',').map(Number);
+function tone(t,f,end,dur,v,type='sine'){const [p,d]=kit();f*=p;end*=p;dur*=d;const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+dur*.6);o.connect(env(t,v,dur));o.start(t);o.stop(t+dur)}
+function hiss(t,type,f,dur,v){const [p,d]=kit();f*=p;dur*=d;const s=ac.createBufferSource(),q=ac.createBiquadFilter();s.buffer=noise;q.type=type;q.frequency.value=f;s.connect(q).connect(env(t,v,dur));s.start(t);s.stop(t+dur)}
+function drum(i,v,t){
+ if(samples[i]){const s=ac.createBufferSource(),g=ac.createGain();s.buffer=samples[i];g.gain.value=v;s.connect(g).connect(master);return s.start(t)}
+ [()=>tone(t,160,45,.45,v),
+ ()=>{hiss(t,'highpass',1500,.2,v*.7);tone(t,200,120,.12,v*.6,'triangle')},
+ ()=>hiss(t,'highpass',8000,.05,v*.5),()=>hiss(t,'highpass',7000,.4,v*.4),
+ ()=>[0,.012,.025].forEach(d=>hiss(t+d,'bandpass',1200,.15,v*.8)),
+ ()=>tone(t,800,700,.04,v*.6,'square'),
+ ()=>tone(t,130,80,.4,v),()=>tone(t,190,120,.35,v),()=>tone(t,270,180,.3,v),
+ ()=>hiss(t,'highpass',4000,1.5,v*.5),()=>hiss(t,'bandpass',9000,.9,v*.8),
+ ()=>{tone(t,560,555,.3,v*.3,'square');tone(t,845,840,.3,v*.2,'square')},
+ ()=>hiss(t,'bandpass',6000,.09,v),()=>tone(t,70,35,1.2,v),
+ ()=>hiss(t,'bandpass',2500,.06,v),()=>tone(t,2000,60,.25,v*.3,'sawtooth')][i]();
+}
+const P={keys:[['sine','triangle'],[1,1],3000,.005,.25],bass:[['sawtooth','square'],[1,.5],600,.005,.7],pad:[['sawtooth','sawtooth'],[1,1],1800,.35,.8],
+lead:[['sawtooth','square'],[1,2],5000,.01,.8],organ:[['sine','sine'],[1,2],6000,.01,1],bell:[['sine','sine'],[1,2.76],9000,.002,.05],
+pluck:[['triangle','square'],[1,2],2500,.002,.01],chip:[['square','square'],[1,2],8000,.002,.7],sub:[['sine','triangle'],[.5,1],400,.01,.9]};
+const bank={};
+async function load(mode){
+ if(!mode.startsWith('sf:')||bank[mode])return;
+ init();const name=mode.slice(3),b=bank[mode]={};$('status').textContent='Loading '+name.replaceAll('_',' ')+'…';
+ try{const res=await fetch(`https://gleitz.github.io/midi-js-soundfonts/FluidR3_GM/${name}-mp3.js`);if(!res.ok)throw 0;
+  const found=[...(await res.text()).matchAll(/"([A-G]b?)(\d)":\s*"data:[^,]+,([^"]+)"/g)];
+  await Promise.all(found.map(async([,n,o,data])=>{const i='C Db D Eb E F Gb G Ab A Bb B'.split(' ').indexOf(n);
+   b[12*(+o+1)+i]=await ac.decodeAudioData(Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer)}));
+  $('status').textContent=found.length?'Instrument ready.':'No samples found.';
+ }catch{delete bank[mode];$('status').textContent='Could not load that instrument. Check your connection and pick it again.'}
+}
+function voice(mode,note,v,t){
+ const g=ac.createGain();g.connect(master);let os,rel=.08;
+ if(mode.startsWith('sf:')){const buf=bank[mode]?.[note];if(!buf)return()=>{};
+  const src=ac.createBufferSource();src.buffer=buf;g.gain.value=v*1.5;src.connect(g);src.start(t);os=[src];rel=.15}
+ else{const [types,ratio,cut,att,sus]=P[mode],lp=ac.createBiquadFilter();lp.frequency.value=cut;lp.connect(g);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v*.3,t+att);g.gain.setTargetAtTime(v*.3*sus,t+att,.4);
+  os=types.map((type,k)=>{const o=ac.createOscillator();o.type=type;o.frequency.value=440*2**((note-69)/12)*ratio[k];o.detune.value=k?6:-6;o.connect(lp);o.start(t);return o});
+  if(mode=='pad')rel=.3}
+ return at=>{g.gain.cancelScheduledValues(at);g.gain.setTargetAtTime(0,at,rel);os.forEach(o=>o.stop(at+2))};
+}
+const loopLen=()=>8*60/(+$('bpm').value||90);
+const beatNow=()=>((ac.currentTime-t0)/(60/$('bpm').value))%8;
+function flash(i){pads[i].classList.add('on');setTimeout(()=>pads[i].classList.remove('on'),90)}
+function on(note,v,pad){
+ init();const mode=pad!=null||note in map?'drums':$('mode').value;
+ pad??=map[note]??((note-36)%16+16)%16;
+ let ev;
+ if(mode=='drums'){drum(pad,v,ac.currentTime);flash(pad);ev={mode,pad,v}}
+ else{off(note);const real=note+ +$('oct').value;ev={mode,note:real,v,len:.5};held[note]={stop:voice(mode,real,v,ac.currentTime),ev,at:ac.currentTime}}
+ if(playing&&$('rec').ariaPressed=='true'){ev.b=beatNow();ev.skip=true;events.push(ev)}
+}
+function off(note){const h=held[note];if(!h)return;h.stop(ac.currentTime);h.ev.len=ac.currentTime-h.at;delete held[note]}
+function tick(){
+ if(!playing)return;
+ const beat=60/$('bpm').value;
+ while(t0+next*beat/4<ac.currentTime+.1){
+  const step=next%32,t=t0+next*beat/4;
+  if($('click').ariaPressed=='true'&&step%4==0){const o=ac.createOscillator();o.frequency.value=step?1000:1500;o.connect(env(t,.25,.04));o.start(t);o.stop(t+.04)};
+  for(const e of events){if(Math.round(e.b*4)%32!=step)continue;
+   if(e.skip){e.skip=false;continue}
+   if(e.mode=='drums')drum(e.pad,e.v,t);else voice(e.mode,e.note,e.v,t)(t+e.len)}
+  next++;
+ }
+ $('pos').style.width=Math.max(0,beatNow()/8*100)+'%';
+}
+setInterval(tick,20);
+const toggle=b=>b.ariaPressed=String(b.ariaPressed!='true');
+$('play').onclick=()=>{init();playing=!playing;$('play').ariaPressed=playing;t0=ac.currentTime+.05;next=0};
+$('rec').onclick=()=>{toggle($('rec'));if($('rec').ariaPressed=='true'&&!playing)$('play').click()};
+$('mode').onchange=e=>load(e.target.value);
+$('click').onclick=()=>toggle($('click'));
+$('clear').onclick=()=>events=[];
+$('learn').onclick=()=>toggle($('learn'));
+$('vol').oninput=e=>master&&(master.gain.value=e.target.value);
+$('wet').oninput=e=>wet&&(wet.gain.value=e.target.value);
+$('bounce').onclick=()=>{init();
+ if(recorder?.state=='recording'){recorder.stop();$('bounce').ariaPressed=false;return}
+ const chunks=[];recorder=new MediaRecorder(dest.stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType}));a.download='mpc-take.'+(recorder.mimeType.includes('ogg')?'ogg':'webm');a.click()};
+ recorder.start();$('bounce').ariaPressed=true};
+$('files').onchange=async e=>{init();let i=sel;for(const f of [...e.target.files].sort((a,b)=>a.name.localeCompare(b.name))){if(i>15)break;
+ try{samples[i]=await ac.decodeAudioData(await f.arrayBuffer());pads[i].textContent=f.name.replace(/\.\w+$/,'');i++}catch{$('status').textContent='Could not read '+f.name}}};
+pads.forEach((b,i)=>b.onpointerdown=()=>{pads[sel].classList.remove('sel');sel=i;b.classList.add('sel');
+ const n=36+i;on(n,.8,i);setTimeout(()=>off(n),400)});
+const keys='zxcvasdfqwer1234';
+onkeydown=e=>{const i=keys.indexOf(e.key);if(i>=0&&!e.repeat&&e.target.type!='number')on(36+i,.8,i)};
+onkeyup=e=>{const i=keys.indexOf(e.key);if(i>=0&&ac)off(36+i)};
+$('start').onclick=async()=>{init();await load($('mode').value);
+ try{const midi=await navigator.requestMIDIAccess();
+  const bind=()=>{const ins=[...midi.inputs.values()];
+   ins.forEach(p=>p.onmidimessage=({data:[s,n,v]})=>{const type=s&0xf0;
+    const drumCh=(s&15)==9;
+    if(type==0x90&&v){if($('learn').ariaPressed=='true'){map[n]=sel;$('learn').ariaPressed=false}on(n,v/127,drumCh?map[n]??((n-36)%16+16)%16:undefined)}
+    else if(!drumCh&&(type==0x80||type==0x90))off(n)});
+   $('status').textContent=ins.length?'MIDI in: '+ins.map(p=>p.name).join(', '):'Audio is on. No MIDI device found, so check the cable.'};
+  midi.onstatechange=bind;bind();
+ }catch{$('status').textContent='MIDI is unavailable. Open this file in Chromium or Chrome and allow MIDI.'}};
+</script>
+</html>
