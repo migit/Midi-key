@@ -498,6 +498,7 @@ footer{
   const chVol = Array(16).fill(0.85), chPan = Array(16).fill(0);
   const muted = {}, soloed = {};
   const samples = [], map = {}, bank = {}, held = {}, live = [];
+  let keyBus, fx, pump = false, chain = false, pi = 0, patterns = [[], [], [], []];
   let events = [], undoStack = [], take = 0, bar = 0, sel = 0;
   let playing = false, t0 = 0, next = 0, recorder = null, bounceStart = 0, bounceTimerId = null;
   let midiAccess = null, midiPollTimer = null, ccLearnTarget = null;
@@ -561,8 +562,10 @@ footer{
       verbWet = ac.createGain(); verbWet.gain.value = params.rev;
       comp = ac.createDynamicsCompressor();
       drumBus.connect(master);
-      master.connect(warmthNode); warmthNode.connect(comp);
-      master.connect(verb); verb.connect(verbWet); verbWet.connect(comp);
+      keyBus = ac.createGain(); keyBus.connect(master);
+      fx = ac.createBiquadFilter(); fx.type = 'lowpass'; fx.frequency.value = 20000; fx.Q.value = 6;
+      master.connect(fx); fx.connect(warmthNode); warmthNode.connect(comp);
+      fx.connect(verb); verb.connect(verbWet); verbWet.connect(comp);
       comp.connect(ac.destination);
       dest = ac.createMediaStreamDestination(); comp.connect(dest);
       const split = ac.createChannelSplitter(2);
@@ -623,6 +626,7 @@ footer{
   }
   function drum(i, v, t) {
     if (!ac) return;
+    if (i === 0 && pump) { const k = keyBus.gain; k.cancelScheduledValues(t); k.setValueAtTime(0.2, t); k.linearRampToValueAtTime(1, t + spb() * 0.7); }
     if (!samples[i]) return KIT[i](t, v);
     const s = ac.createBufferSource(), g = ac.createGain();
     s.buffer = samples[i]; g.gain.value = v; s.connect(g); g.connect(chGains[i] || drumBus); s.start(t);
@@ -652,7 +656,7 @@ footer{
   }
 
   function voice(name, note, v, t) {
-    const g = ac.createGain(); g.connect(master);
+    const g = ac.createGain(); g.connect(keyBus);
     const lp = ac.createBiquadFilter(); lp.type = 'lowpass';
     lp.frequency.setValueAtTime(params.cut, t); lp.Q.setValueAtTime(params.res, t);
     lp.connect(g);
@@ -906,13 +910,16 @@ footer{
       b.querySelector('.pbadge').textContent = m ? `M${m[0]}` : '';
     });
   }
+  function recPos() {
+    const x = Math.max(0, (ac.currentTime - Math.min(ac.outputLatency || 0, 0.25) - t0) / spb()), q = +$('quant').value;
+    const abs = Math.round(Math.round(x / q) * q * 4);
+    return { step: abs % totalSteps(), from: abs >= next ? abs : -1 };
+  }
   function hit(i, v) {
     initAudioSync(); drum(i, v, ac.currentTime);
     padEls[i].classList.add('on'); setTimeout(() => padEls[i].classList.remove('on'), 75);
     if (playing && $('rec').getAttribute('aria-pressed') === 'true') {
-      const ts = totalSteps(), x = Math.max(0, (ac.currentTime - t0) / spb());
-      const q = +$('quant').value, step = Math.round(Math.round((x % (ts / 4)) / q) * q * 4) % ts;
-      setStep(i, step, true, v); events.find(e => e.pad === i && e.step === step).from = step;
+      const p = recPos(); setStep(i, p.step, true, v); events[events.length - 1].from = p.from;
       renderRack(); saveLocal();
     }
   }
@@ -966,11 +973,11 @@ footer{
     const name = $('mode').value, note = n + (+$('oct').value);
     held[n] = voice(name, note, v, ac.currentTime);
     if (playing && $('rec').getAttribute('aria-pressed') === 'true') {
-      const ts = totalSteps(), step = Math.round(((ac.currentTime - t0) / spb()) * 4) % ts;
-      events.push({ name, note, v, len: 0.35, step, from: step, take });
+      const ev = { name, note, v, len: 0.35, ...recPos(), take };
+      events.push(ev); held[n].ev = ev; held[n].at = ac.currentTime; saveLocal();
     }
   }
-  function off(n) { const h = held[n]; if (!h) return; h.stop(ac.currentTime); delete held[n]; }
+  function off(n) { const h = held[n]; if (!h) return; if (h.ev) { h.ev.len = ac.currentTime - h.at; saveLocal(); } h.stop(ac.currentTime); delete held[n]; }
 
   /* ===== METER SEGMENTS ===== */
   const segsL = [], segsR = [];
@@ -986,6 +993,9 @@ footer{
     const step16 = spb() / 4, ts = totalSteps();
     while (t0 + next * step16 < ac.currentTime + 0.1) {
       const step = next % ts;
+      if (chain && step === 0 && next > 0) {
+        for (let k = 1; k < 4; k++) { const j = (pi + k) % 4; if (patterns[j].length) { usePattern(j); break; } }
+      }
       const t = t0 + next * step16 + (next % 2 ? params.swing * step16 : 0);
       if ($('click').getAttribute('aria-pressed') === 'true' && step % 4 === 0) {
         const o = ac.createOscillator(), g = ac.createGain();
@@ -994,7 +1004,7 @@ footer{
       }
       for (const e of events) {
         if (e.step === step) {
-          if (e.from === step) { e.from = -1; continue; }
+          if (e.from === next) { e.from = -1; continue; }
           if (e.name) voice(e.name, e.note, e.v, t).stop(t + (e.len || 0.3));
           else if (!isMuted(e.pad)) drum(e.pad, e.v, t);
         }
@@ -1045,6 +1055,23 @@ footer{
     }
   })(0);
 
+  function usePattern(j) {
+    patterns[pi] = events; pi = j; events = patterns[j]; undoStack = [];
+    patBtns.forEach((b, k) => b.setAttribute('aria-pressed', k === j));
+    renderRack(); saveLocal();
+  }
+  const bar2 = document.createElement('div'); bar2.className = 'toolbar';
+  const mk = text => { const b = document.createElement('button'); b.textContent = text; b.setAttribute('aria-pressed', 'false'); bar2.append(b); return b; };
+  const patBtns = ['A', 'B', 'C', 'D'].map((n, j) => { const b = mk(n); b.onclick = () => usePattern(j); return b; });
+  const chainBtn = mk('Chain'), pumpBtn = mk('Pump'), filterBtn = mk('Hold filter'), copyBtn = mk('Copy to next');
+  chainBtn.onclick = () => { chain = toggleBtn(chainBtn); };
+  pumpBtn.onclick = () => { pump = toggleBtn(pumpBtn); };
+  copyBtn.onclick = () => { const j = (pi + 1) % 4; if (patterns[j].length && !confirm(`Replace pattern ${'ABCD'[j]}?`)) return; patterns[j] = events.map(e => ({ ...e, from: -1 })); usePattern(j); };
+  const sweep = f => { if (fx) fx.frequency.setTargetAtTime(f, ac.currentTime, 0.12); filterBtn.setAttribute('aria-pressed', f < 1000); };
+  filterBtn.onpointerdown = e => { initAudioSync(); filterBtn.setPointerCapture(e.pointerId); sweep(350); };
+  filterBtn.onpointerup = filterBtn.onpointercancel = () => sweep(20000);
+  document.querySelector('nav').after(bar2);
+
   function resyncPlayback() {
     if (!playing || !ac) return;
     const step16 = spb() / 4;
@@ -1092,7 +1119,7 @@ footer{
       if (mp !== undefined || (ch === 10 && d1 >= 36 && d1 <= 51)) hit(mp !== undefined ? mp : d1 - 36, d2 / 127);
       else { setKeyVisual(d1, true, 'midi'); on(d1, d2 / 127); }
     } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
-      setKeyVisual(d1, false, 'midi'); off(d1);
+      if (map[d1] === undefined && !(ch === 10 && d1 >= 36 && d1 <= 51)) { setKeyVisual(d1, false, 'midi'); off(d1); }
     } else if (cmd === 0xe0) {
       const stVal = (((d2 << 7) | d1) - 8192) / 8192 * 12;
       params.pitch = stVal; knobEls.pitch?.updateUI(stVal); $('pbReadout').textContent = `PB: ${stVal.toFixed(1)} st`;
@@ -1193,7 +1220,7 @@ footer{
     $('playIcon').innerHTML = playing ? '<rect x="6" y="6" width="12" height="12" rx="1.5"/>' : '<path d="M8 5v14l11-7z"/>';
     t0 = ac.currentTime + 0.04; next = 0; events.forEach(e => e.from = -1);
   };
-  $('rec').onclick = () => { if (toggleBtn($('rec'))) { take++; if (!playing) $('playBtn').click(); } };
+  $('rec').onclick = () => { if (toggleBtn($('rec'))) { pushUndo(); take++; if (!playing) $('playBtn').click(); } };
   $('undo').onclick = () => { if (!undoStack.length) return toast('Nothing to undo'); events = JSON.parse(undoStack.pop()); renderRack(); saveLocal(); };
   $('clear').onclick = () => { pushUndo(); events = []; renderRack(); saveLocal(); toast('Cleared'); };
   $('click').onclick = () => toggleBtn($('click'));
@@ -1240,14 +1267,15 @@ footer{
     bounceTimerId = setInterval(() => { $('bounceTimer').textContent = Math.floor((Date.now() - bounceStart) / 1000) + 's'; }, 500);
   };
   $('exportJson').onclick = () => {
-    const blob = new Blob([JSON.stringify({ events, bpm: getBpm(), bars: $('bars').value, swing: params.swing, map, ccMap })], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ events, patterns: (patterns[pi] = events, patterns), pi, bpm: getBpm(), bars: $('bars').value, swing: params.swing, map, ccMap })], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'mpk-project.json'; a.click();
   };
   $('importJson').onclick = () => $('importFile').click();
   $('importFile').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
-      const d = JSON.parse(await f.text()); events = d.events || [];
+      const d = JSON.parse(await f.text()); events = d.events || []; patterns = d.patterns || [events, [], [], []]; pi = d.pi || 0; patterns[pi] = events;
+      patBtns.forEach((b, k) => b.setAttribute('aria-pressed', k === pi));
       if (d.bpm) setBpm(d.bpm); if (d.bars) $('bars').value = d.bars;
       if (d.map) Object.assign(map, d.map); if (d.ccMap) ccMap = { ...DEFAULT_CC, ...d.ccMap };
       renderCcMap(); updatePadBadges(); renderRack(); toast('Project loaded');
@@ -1261,12 +1289,12 @@ footer{
   });
 
   function saveLocal() {
-    try { localStorage.setItem('mpk_pro_v3', JSON.stringify({ events, bpm: getBpm(), bars: $('bars').value, style: $('style').value, swing: params.swing, map, ccMap })); } catch {}
+    try { localStorage.setItem('mpk_pro_v3', JSON.stringify({ events, patterns: (patterns[pi] = events, patterns), pi, bpm: getBpm(), bars: $('bars').value, style: $('style').value, swing: params.swing, map, ccMap })); } catch {}
   }
   try {
     const d = JSON.parse(localStorage.getItem('mpk_pro_v3'));
     if (d) {
-      events = d.events || [];
+      events = d.events || []; patterns = d.patterns || [events, [], [], []]; pi = d.pi || 0; patterns[pi] = events;
       if (d.bpm) { $('bpmVal').textContent = d.bpm; $('mixBpmVal').textContent = d.bpm; }
       if (d.bars) $('bars').value = d.bars;
       if (d.style) $('style').value = d.style;
@@ -1276,6 +1304,7 @@ footer{
     }
   } catch {}
 
+  patBtns[pi].setAttribute('aria-pressed', 'true');
   syncScrollModeUI();
   buildMacroKnobs();
   renderCcMap();
