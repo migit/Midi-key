@@ -291,6 +291,20 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
 .pad,.pad.sel,.pad.on{box-shadow:none;text-shadow:none;background-image:none}
 .pad.sel{outline:2px solid #fff;outline-offset:-4px}
 .key-w.on,.key-w.active,.key-b.on,.key-b.active,nav button[aria-pressed=true],.step[aria-pressed=true]{box-shadow:none}
+
+/* pads: grey at rest, red edge glow when hit */
+.pad,.pad.sel{background:#0e0e10;border:2px solid #6e6e6e;box-shadow:none}
+.pad.sel{outline:1px solid #fff;outline-offset:-5px}
+.pad.on{background:#0e0e10;color:#fff;border-color:#e3162f;box-shadow:0 0 6px 2px #e3162f,0 0 18px 4px #8f0e1f}
+/* compact controls */
+.toolbar{gap:5px;flex-wrap:wrap;align-items:center}
+.toolbar button,header button{min-width:34px;min-height:34px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center}
+select{appearance:none;-webkit-appearance:none;border-radius:8px;border:1px solid #3a3a3a;padding:0 28px 0 10px;min-height:34px;color:#fff;cursor:pointer;
+  background:#111 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center}
+#midiSelect{width:170px;text-overflow:ellipsis;background-color:#111;border:1px solid #3a3a3a;border-radius:999px;min-height:30px;padding:0 28px 0 12px}
+select:focus-visible,#midiSelect:focus-visible{outline:2px solid #e3162f}
+option,optgroup{background:#111;color:#fff}
+.drop{border-style:dashed!important;min-width:56px!important}
 </style>
 </head>
 <body>
@@ -591,6 +605,14 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
     while (i < d.length && Math.abs(d[i]) < 0.01) i++;
     buf.lead = i < d.length ? Math.max(0, i / buf.sampleRate - 0.002) : 0;
     return buf;
+  }
+  function icon(el, n, title) {
+    const P = { link:'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', pump:'M3 12h4l3-8 4 16 3-8h4', filter:'M3 5h18l-7 8v6l-4-2v-4z',
+      copy:'M9 9h11v11H9zM5 15H4V4h11v1', stop:'M6 6h12v12H6z', plug:'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4', target:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4',
+      dice:'M4 4h16v16H4zM8 8h.01M16 16h.01M12 12h.01M16 8h.01M8 16h.01', graph:'M5 20v-8M12 20V4M19 20v-12', wand:'M4 20L15 9M17 3v4M15 5h4M20 11v2', learn:'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9v6M9 12h6',
+      tap:'M9 11V5a2 2 0 0 1 4 0v6l5 1v4l-2 5h-6l-5-7 2-1z', down:'M12 4v12M7 11l5 5 5-5M5 20h14', up:'M12 16V4M7 9l5-5 5 5M5 20h14', reset:'M4 12a8 8 0 1 0 3-6M4 3v5h5', folder:'M3 6h6l2 3h10v10H3z', hand:'M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3', pen:'M4 20l4-1L19 8l-3-3L5 16z' };
+    el.innerHTML = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+    el.title = title; el.setAttribute('aria-label', title);
   }
   function initAudioSync() {
     if (!ac) {
@@ -1128,9 +1150,9 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
   const sweep = f => { if (fx) fx.frequency.setTargetAtTime(f, ac.currentTime, 0.12); filterBtn.setAttribute('aria-pressed', f < 1000); };
   filterBtn.onpointerdown = e => { initAudioSync(); filterBtn.setPointerCapture(e.pointerId); sweep(350); };
   filterBtn.onpointerup = filterBtn.onpointercancel = () => sweep(20000);
-  mk('Stop notes').onclick = () => panic();
+  const stopBtn = mk(''); stopBtn.onclick = () => panic();
   const lag = document.createElement('span'); bar2.append(lag);
-  setInterval(() => { if (ac) lag.textContent = `Audio delay ${Math.round(((ac.baseLatency || 0) + (ac.outputLatency || 0)) * 1000)} ms`; }, 2000);
+  setInterval(() => { if (ac) lag.textContent = `${Math.round(((ac.baseLatency || 0) + (ac.outputLatency || 0)) * 1000)} ms`; }, 2000);
   document.querySelector('nav').after(bar2);
 
   function resyncPlayback() {
@@ -1174,14 +1196,14 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
     $('midiMon').textContent = `C${ch} ${cmd.toString(16)} ${d1} ${d2}`;
     if (cmd === 0xb0 && (d1 === 120 || d1 === 123)) panic();
     if (cmd === 0x90 && d2 > 1) {
-      if ($('learn').getAttribute('aria-pressed') === 'true') {
+      if (ch === 10 && $('learn').getAttribute('aria-pressed') === 'true') {
         map[d1] = sel; $('learn').setAttribute('aria-pressed','false'); updatePadBadges(); saveLocal(); toast(`M${d1} → ${NAMES[sel]}`); return;
       }
       const mp = map[d1];
-      if (mp !== undefined || (ch === 10 && d1 >= 36 && d1 <= 51)) hit(mp !== undefined ? mp : d1 - 36, d2 / 127);
+      if (ch === 10) hit(mp !== undefined ? mp : ((d1 - 36) % 16 + 16) % 16, d2 / 127);
       else { setKeyVisual(d1, true, 'midi'); on(d1, d2 / 127); }
     } else if (cmd === 0x80 || (cmd === 0x90 && d2 <= 1)) {
-      if (map[d1] === undefined && !(ch === 10 && d1 >= 36 && d1 <= 51)) { setKeyVisual(d1, false, 'midi'); off(d1); }
+      if (ch !== 10) { setKeyVisual(d1, false, 'midi'); off(d1); }
     } else if (cmd === 0xe0) {
       const stVal = (((d2 << 7) | d1) - 8192) / 8192 * 12;
       params.pitch = stVal; knobEls.pitch?.updateUI(stVal); $('pbReadout').textContent = `PB: ${stVal.toFixed(1)} st`;
@@ -1255,7 +1277,7 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
   };
   const syncScrollModeUI = () => {
     $('scrollModeBtn').setAttribute('aria-pressed', scrollMode);
-    $('scrollModeBtn').textContent = scrollMode ? '🖐 Scroll' : '✏️ Edit';
+    icon($('scrollModeBtn'), scrollMode ? 'hand' : 'pen', scrollMode ? 'Scroll mode' : 'Edit mode');
     $('rackScroll').classList.toggle('scroll-mode', scrollMode);
   };
   $('scrollModeBtn').onclick = () => { scrollMode = !scrollMode; syncScrollModeUI(); };
@@ -1344,7 +1366,10 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
     } catch { toast('Invalid JSON'); }
   };
 
+  const typing = el => el.matches('input:not([type=range]):not([type=file]), textarea');
+  window.addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e.target)) e.preventDefault(); }, true);
   window.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !typing(e.target)) { e.preventDefault(); if (!e.repeat) $('playBtn').click(); return; }
     if (e.repeat || ['INPUT','SELECT'].includes(document.activeElement.tagName)) return;
     const p = KEY_TO_PAD[e.key.toLowerCase()];
     if (p !== undefined) hit(p, 0.9);
@@ -1366,6 +1391,12 @@ nav button[aria-pressed=true],.toolbar button[aria-pressed=true]{background:#e31
     }
   } catch {}
 
+  $('mode').value = 'acoustic_grand_piano';
+  icon(chainBtn, 'link', 'Chain patterns'); icon(pumpBtn, 'pump', 'Pump'); icon(filterBtn, 'filter', 'Hold filter'); icon(copyBtn, 'copy', 'Copy to next pattern'); icon(stopBtn, 'stop', 'Stop notes');
+  [['start','plug','Connect'],['followBtn','target','Follow playhead'],['dupBarBtn','copy','Duplicate bar'],['diceBtn','dice','Randomize'],['graphToggle','graph','Velocity graph'],['beatBtn','wand','Add starter beat'],['learn','learn','MIDI learn'],['tapBtn','tap','Tap tempo'],['exportJson','down','Export project'],['importJson','up','Import project'],['ccResetBtn','reset','Reset CC']].forEach(([id, n, t]) => icon($(id), n, t));
+  const drop = document.createElement('button'); icon(drop, 'folder', 'Load audio files onto pads'); drop.className = 'drop';
+  drop.onclick = () => $('files').click(); $('files').hidden = true; $('files').before(drop);
+  if (drop.previousElementSibling) drop.previousElementSibling.textContent = 'Drop audio on a pad';
   patBtns[pi].setAttribute('aria-pressed', 'true');
   syncScrollModeUI();
   buildMacroKnobs();
