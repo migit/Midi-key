@@ -709,6 +709,7 @@ option,optgroup{background:#111;color:#fff}
   }
 
   /* ===== SOUNDFONT LOADER ===== */
+  let lastReady = 'acoustic_grand_piano', midiLag = 0;
   async function loadInstrument(name) {
     if (SYNTHS[name] || bank[name]) return;
     initAudioSync();
@@ -721,14 +722,17 @@ option,optgroup{background:#111;color:#fff}
       if (!res) { res = await fetch(url); if (!res.ok) throw 0; await cache?.put(url, res.clone()).catch(() => {}); }
       const matches = [...(await res.text()).matchAll(/"([A-G]b?)(\d)":\s*"data:[^,]+,([^"]+)"/g)];
       const notes = 'C Db D Eb E F Gb G Ab A Bb B'.split(' ');
+      const midiOf = m => 12 * (+m[2] + 1) + notes.indexOf(m[1]);
+      matches.sort((a, b) => Math.abs(midiOf(a) - 60) - Math.abs(midiOf(b) - 60));
       for (let i = 0; i < matches.length; i += 8) {
         await Promise.all(matches.slice(i, i + 8).map(async ([, n, o, data]) => {
           const buf = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
           b[12 * (+o + 1) + notes.indexOf(n)] = trimLead(await ac.decodeAudioData(buf));
         }));
       }
+      lastReady = name;
       toast('Ready: ' + name.replaceAll('_',' '));
-    } catch { delete bank[name]; toast('Sample load failed — using synth'); }
+    } catch { delete bank[name]; toast('Instrument didn’t load. Pick it again.'); }
   }
 
   function voice(name, note, v, t) {
@@ -737,16 +741,22 @@ option,optgroup{background:#111;color:#fff}
     lp.frequency.setValueAtTime(params.cut, t); lp.Q.setValueAtTime(params.res, t);
     lp.connect(g);
     let attEnd = t;
-    let os = [], rel = 0.08, buf = bank[name]?.[note];
+    let os = [], rel = 0.08, buf, shift = 0;
+    if (!SYNTHS[name]) {
+      const set = Object.keys(bank[name] || {}).length ? bank[name] : bank[lastReady];
+      const near = Object.keys(set || {}).reduce((a, k) => a === null || Math.abs(k - note) < Math.abs(a - note) ? +k : a, null);
+      if (near === null) return { setPitch() {}, stop() {} };
+      buf = set[near]; shift = note - near;
+    }
     const applyPitch = st => {
-      const rate = 2 ** (st / 12);
+      const rate = 2 ** ((st + shift) / 12);
       os.forEach((o, k) => {
         if (buf) o.playbackRate?.setTargetAtTime(rate, ac.currentTime, 0.01);
         else { const ratio = (SYNTHS[name] || SYNTHS.Pluck)[1][k]; o.frequency?.setTargetAtTime(440 * 2 ** ((note + st - 69) / 12) * ratio, ac.currentTime, 0.01); }
       });
     };
     if (buf) {
-      const s = ac.createBufferSource(); s.buffer = buf; s.playbackRate.value = 2 ** (params.pitch / 12);
+      const s = ac.createBufferSource(); s.buffer = buf; s.playbackRate.value = 2 ** ((params.pitch + shift) / 12);
       g.gain.setValueAtTime(v * 1.4, t); s.connect(lp); s.start(t, buf.lead || 0); os = [s]; rel = 0.14;
     } else {
       const [types, ratio, , , sus] = SYNTHS[name] || SYNTHS.Pluck;
@@ -1164,7 +1174,7 @@ option,optgroup{background:#111;color:#fff}
   filterBtn.onpointerup = filterBtn.onpointercancel = () => sweep(20000);
   const stopBtn = mk(''); stopBtn.onclick = () => panic();
   const lag = document.createElement('span'); bar2.append(lag);
-  setInterval(() => { if (ac) lag.textContent = `${Math.round(((ac.baseLatency || 0) + (ac.outputLatency || 0)) * 1000)} ms`; }, 2000);
+  setInterval(() => { if (ac) lag.textContent = `MIDI ${midiLag} ms · Audio ${Math.round(((ac.baseLatency || 0) + (ac.outputLatency || 0)) * 1000)} ms`; }, 2000);
   document.querySelector('nav').after(bar2);
 
   function resyncPlayback() {
@@ -1204,7 +1214,7 @@ option,optgroup{background:#111;color:#fff}
   function flashMidi() { const l = $('midiLed'); l.classList.add('hit'); clearTimeout(l._t); l._t = setTimeout(() => l.classList.remove('hit'), 80); }
   function onMidi(msg) {
     const [st = 0, d1 = 0, d2 = 0] = msg.data, cmd = st & 0xf0, ch = (st & 0x0f) + 1;
-    flashMidi();
+    flashMidi(); midiLag = Math.max(0, Math.round(performance.now() - msg.timeStamp));
     $('midiMon').textContent = `C${ch} ${cmd.toString(16)} ${d1} ${d2}`;
     if (cmd === 0xb0 && (d1 === 120 || d1 === 123)) panic();
     if (cmd === 0x90 && d2 > 1) {
@@ -1419,6 +1429,7 @@ option,optgroup{background:#111;color:#fff}
   } catch {}
 
   $('mode').value = 'acoustic_grand_piano';
+  setTimeout(() => loadInstrument('acoustic_grand_piano'), 0);
   icon(chainBtn, 'link', 'Chain patterns'); icon(pumpBtn, 'pump', 'Pump'); icon(filterBtn, 'filter', 'Hold filter'); icon(copyBtn, 'copy', 'Copy to next pattern'); icon(stopBtn, 'stop', 'Stop notes');
   [['start','plug','Connect'],['followBtn','target','Follow playhead'],['dupBarBtn','copy','Duplicate bar'],['diceBtn','dice','Randomize'],['graphToggle','graph','Velocity graph'],['beatBtn','wand','Add starter beat'],['learn','learn','MIDI learn'],['tapBtn','tap','Tap tempo'],['exportJson','down','Export project'],['importJson','up','Import project'],['ccResetBtn','reset','Reset CC']].forEach(([id, n, t]) => icon($(id), n, t));
   const drop = document.createElement('button'); icon(drop, 'folder', 'Load audio files onto pads'); drop.className = 'drop';
