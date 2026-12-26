@@ -305,6 +305,8 @@ select{appearance:none;-webkit-appearance:none;border-radius:8px;border:1px soli
 select:focus-visible,#midiSelect:focus-visible{outline:2px solid #e3162f}
 option,optgroup{background:#111;color:#fff}
 .drop{border-style:dashed!important;min-width:56px!important}
+.pad.sel{border-color:#e3162f;box-shadow:0 0 6px 2px #e3162f,0 0 14px 3px #8f0e1f;outline:none}
+.pad.sel.on{box-shadow:0 0 10px 4px #e3162f,0 0 26px 8px #8f0e1f}
 </style>
 </head>
 <body>
@@ -684,6 +686,16 @@ option,optgroup{background:#111;color:#fff}
     (t,v)=>hiss(14,t,'bandpass',2600,.06,v),
     (t,v)=>tone(15,t,1900,60,.22,v*.3,'sawtooth')
   ];
+  const drive = new Float32Array(1024).map((_, i) => Math.tanh((i / 511.5 - 1) * 3));
+  KIT[0] = (t,v) => { tone(0,t,190,48,.32,v); tone(0,t,1800,200,.018,v*.35,'triangle'); };
+  KIT[1] = (t,v) => { hiss(1,t,'bandpass',3200,.17,v); hiss(1,t,'highpass',7000,.1,v*.4); tone(1,t,240,180,.09,v*.55,'triangle'); };
+  KIT[2] = (t,v) => hiss(2,t,'highpass',10500,.032,v*.6);
+  KIT[3] = (t,v) => hiss(3,t,'highpass',9500,.22,v*.4);
+  KIT[4] = (t,v) => { [0,.009,.019].forEach(d => hiss(4,t+d,'bandpass',1500,.04,v*.7)); hiss(4,t+.028,'bandpass',1700,.2,v*.6); };
+  KIT[13] = (t,v) => { const s = presetNow(), o = ac.createOscillator(), w = ac.createWaveShaper(), d = 1.1 * s.d;
+    w.curve = drive; o.frequency.setValueAtTime(110 * s.p, t); o.frequency.exponentialRampToValueAtTime(48 * s.p, t + .09);
+    o.connect(w); w.connect(env(t, v * .7, d, 13)); o.start(t); o.stop(t + d + .02); };
+
   function isMuted(ch) {
     const anySolo = Object.values(soloed).some(Boolean);
     return anySolo ? !soloed[ch] : !!muted[ch];
@@ -979,7 +991,7 @@ option,optgroup{background:#111;color:#fff}
   function updatePadBadges() {
     padEls.forEach((b, i) => {
       const m = Object.entries(map).find(([, p]) => p === i);
-      b.querySelector('.pbadge').textContent = m ? `M${m[0]}` : '';
+      b.querySelector('.pbadge').textContent = m ? `M${m[0].split(':').pop()}` : '';
     });
   }
   function recPos() {
@@ -1196,19 +1208,22 @@ option,optgroup{background:#111;color:#fff}
     $('midiMon').textContent = `C${ch} ${cmd.toString(16)} ${d1} ${d2}`;
     if (cmd === 0xb0 && (d1 === 120 || d1 === 123)) panic();
     if (cmd === 0x90 && d2 > 1) {
-      if (ch === 10 && $('learn').getAttribute('aria-pressed') === 'true') {
-        map[d1] = sel; $('learn').setAttribute('aria-pressed','false'); updatePadBadges(); saveLocal(); toast(`M${d1} → ${NAMES[sel]}`); return;
+      const id = `${ch}:${d1}`, learning = $('learn').getAttribute('aria-pressed') === 'true';
+      if (learning) {
+        Object.keys(map).forEach(k => { if (map[k] === sel) delete map[k]; });
+        map[id] = sel; $('learn').setAttribute('aria-pressed','false'); updatePadBadges(); saveLocal(); toast(`M${d1} → ${NAMES[sel]}`); return;
       }
-      const mp = map[d1];
-      if (ch === 10) hit(mp !== undefined ? mp : ((d1 - 36) % 16 + 16) % 16, d2 / 127);
+      const mp = map[id];
+      if (mp !== undefined || ch === 10) hit(mp !== undefined ? mp : ((d1 - 36) % 16 + 16) % 16, d2 / 127);
       else { setKeyVisual(d1, true, 'midi'); on(d1, d2 / 127); }
     } else if (cmd === 0x80 || (cmd === 0x90 && d2 <= 1)) {
-      if (ch !== 10) { setKeyVisual(d1, false, 'midi'); off(d1); }
+      if (ch !== 10 && map[`${ch}:${d1}`] === undefined) { setKeyVisual(d1, false, 'midi'); off(d1); }
     } else if (cmd === 0xe0) {
       const stVal = (((d2 << 7) | d1) - 8192) / 8192 * 12;
       params.pitch = stVal; knobEls.pitch?.updateUI(stVal); $('pbReadout').textContent = `PB: ${stVal.toFixed(1)} st`;
       live.forEach(h => h.setPitch(stVal));
     } else if (cmd === 0xb0) {
+      if ($('learn').getAttribute('aria-pressed') === 'true') toast('That control sends CC, not a note. Turn off CC on the controller.');
       if (ccLearnTarget) { ccMap[ccLearnTarget] = d1; toast(`${CC_LABELS[ccLearnTarget]} → CC${d1}`); ccLearnTarget = null; renderCcMap(); saveLocal(); return; }
       if (d1 === 1) applyCc('vol', d2);
       for (const [p, cc] of Object.entries(ccMap)) if (cc === d1) applyCc(p, d2);
@@ -1313,10 +1328,22 @@ option,optgroup{background:#111;color:#fff}
     const s = presetNow(); setBpm(s.bpm); params.swing = s.sw; knobEls.swing?.updateUI(s.sw);
     if (drumBus) drumBus.frequency.setTargetAtTime(s.lp, ac.currentTime, 0.02);
   };
+  const all = (every, skip = []) => [...Array(32).keys()].filter(i => i % every === 0 && !skip.includes(i));
+  const MODERN = {
+    'Boom bap': [[0,[0,7,10,16,19,26],.95],[1,[4,12,20,28],.8],[2,all(2),.55],[3,[14,30],.4],[14,[15,31],.3]],
+    'Trap': [[0,[0,7,10,16,22,27],.95],[13,[0,7,10,16,22,27],.85],[4,[8,24],.85],[1,[8,24],.5],[2,[...all(2,[14,30]),13,27,28,29,30,31],.55],[3,[14],.4]],
+    'UK drill': [[0,[0,3,10,16,19,25],.9],[13,[0,3,10,16,19,25,29],.85],[1,[8,22,30],.8],[2,[0,3,6,8,11,14,16,19,22,24,27,28,30],.55],[3,[12],.35]],
+    'Lo-fi': [[0,[0,7,10,16,23,26],.8],[1,[4,12,20,28],.6],[2,all(2,[6,22]),.45],[3,[6,22],.3],[5,[15],.3]],
+    'Phonk': [[0,[0,3,6,10,16,19,22,26],.95],[13,[0,6,10,16,22,26],.9],[4,[4,12,20,28],.85],[2,all(2),.5],[11,[0,3,6,8,11,14,16,19,22,24,27,30],.45]]
+  };
   $('beatBtn').onclick = () => {
     initAudioSync(); pushUndo(); const s = presetNow(); events = [];
     for (let step = 0; step < totalSteps(); step++) {
-      const x = step % 16;
+      const x = step % 16, m = MODERN[s.n];
+      if (m) {
+        for (const [pad, steps, v] of m) if (steps.includes(step % 32)) events.push({ pad, v: pad === 2 && step % 4 ? v * .6 : v, step, from:-1, take, beat:true });
+        continue;
+      }
       if (s.k.includes(x)) events.push({ pad:0, v:.9, step, from:-1, take, beat:true });
       if (s.s.includes(x)) events.push({ pad:1, v:.78, step, from:-1, take, beat:true });
       if (x % s.h === 0) events.push({ pad:2, v:x%4?.35:.55, step, from:-1, take, beat:true });
